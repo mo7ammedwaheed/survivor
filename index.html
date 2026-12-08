@@ -367,13 +367,24 @@ const Sprites = (() => {
     circ(c, x, y, r, '#ffffff', 3);
     circ(c, x + r * 0.34, y + r * 0.08, r * 0.42, pupil || '#191410', 0);
   }
-  function stubLegs(c, ph, spread, len) {
-    spread = spread || 10; len = len || 11;
+  /* Tiny black stub legs. The hips stay fixed under the body (the top of
+     each leg is tucked up behind it, so a leg can never detach or drift);
+     only the foot moves. ph = 1 / -1 lifts one foot while the other stays
+     planted flat, ph = 0 is the idle pose with both feet down. The planted
+     toe points forward (+x, mirrored with the sprite when facing left) and
+     the lifted foot tucks slightly in, so the pair reads as alternating
+     front/back steps instead of splaying apart. footY is where the planted
+     foot lands (the bat's feet dangle just under its body). */
+  function stubLegs(c, ph, spread, len, footY) {
+    spread = spread || 10; len = len || 11; footY = footY || 0;
+    const topY = footY - len - 3;
     for (const s of [-1, 1]) {
-      const lift = Math.max(0, s * ph) * 4.5;
-      const fx = s * spread + s * ph * 2.5;
-      poly(c, [[fx - 4.6, -len - 2], [fx + 4.6, -len - 2], [fx + 1.5, -lift], [fx - 2.5, -lift]],
-        '#241d18', 2.6);
+      const lift = Math.max(0, s * ph);
+      const fx = s * spread - s * lift * 1.2 + (lift ? -0.5 : 0.9);
+      const fy = footY - lift * 4;
+      const hwFoot = lift ? 2.3 : 3.6;
+      poly(c, [[s * spread - 4.9, topY], [s * spread + 4.9, topY],
+        [fx + hwFoot, fy], [fx - hwFoot, fy]], '#241d18', 2.6);
     }
   }
   function capsulePath(c, w, top, bottom, rTop) {
@@ -594,6 +605,7 @@ const Sprites = (() => {
           [s * 40, -44 - flap * 0.4], [s * 26, -38], [s * 28, -28], [s * 15, -34]],
           '#5b4a9e', 3.4);
       }
+      stubLegs(c, ph, 7, 12, -16);
       capsule(c, 38, -88, -26, '#6d5bb5', 18);
       ell(c, 0, -42, 11, 13, '#b8a8e8', 0);
       poly(c, [[-15, -82], [-13, -98], [-4, -86]], '#5b4a9e', 3.2);
@@ -604,7 +616,6 @@ const Sprites = (() => {
       eye2(c, 9, -68, 6.2, '#d63c2a');
       poly(c, [[-5, -54], [-1, -54], [-3, -46]], '#ffffff', 2);
       poly(c, [[4, -54], [8, -54], [6, -46]], '#ffffff', 2);
-      stubLegs(c, ph, 7, 8);
     },
     tank(c, ph) {
       const skin = '#93b464';
@@ -1205,12 +1216,25 @@ const Sprites = (() => {
     return entry.flash[frame];
   }
   return {
+    /* Advance a walk cycle by the distance actually travelled, so the legs
+       step in sync with movement at any speed (and freeze when stopped).
+       Stride length grows a little with body size and speed, the way a
+       run stretches out compared with a shamble. Returns the new phase,
+       in frames; feed it to walkFrame. */
+    advanceWalk(phase, dist, h, speed) {
+      return phase + dist / (8 + h * 0.05 + Math.abs(speed || 0) * 0.055);
+    },
+    walkFrame(phase) {
+      return ((Math.floor(phase) % 4) + 4) % 4;
+    },
     char(ctx, name, cx, feetY, h, angle, t, opts) {
       opts = opts || {};
       const entry = chars[name];
       if (!entry) return false;
       const fps = opts.fps || 8;
-      const frame = Math.abs(Math.floor(t * fps + (opts.phase || 0))) % 4;
+      const frame = opts.frame !== undefined
+        ? ((opts.frame % 4) + 4) % 4
+        : Math.abs(Math.floor(t * fps + (opts.phase || 0))) % 4;
       const img = entry.frames[frame];
       const destH = h * CHAR_H / (CHAR_H - 14);
       const wide = name.indexOf('zombie') === 0 ? 1.38
@@ -1221,11 +1245,14 @@ const Sprites = (() => {
         : name === 'exploder' ? 1.12
         : name.indexOf('boss') === 0 ? 1.14 : 1.05;
       const destW = destH * CHAR_W / CHAR_H * wide;
-      const bob = opts.bob === false ? 0 : [0, -0.018, 0, -0.018][frame] * h;
+      /* Body bob on the step frames, done as a stretch around the feet so
+         the planted foot stays on the ground instead of floating. */
+      const stepSquash = (opts.bob === false || frame % 2 === 0) ? 0 : -0.02;
+      const squash = (opts.squash || 0) + stepSquash;
       ctx.save();
       if (opts.alpha !== undefined && opts.alpha < 1) ctx.globalAlpha = opts.alpha;
-      ctx.translate(cx, feetY + bob);
-      if (opts.squash) ctx.scale(1 + opts.squash, 1 - opts.squash * 1.1);
+      ctx.translate(cx, feetY);
+      if (squash) ctx.scale(1 + squash, 1 - squash * 1.1);
       if (Math.cos(angle) < -0.08) ctx.scale(-1, 1);
       ctx.drawImage(img, -destW / 2, -destH + 4, destW, destH);
       if (opts.flash) {
@@ -1917,7 +1944,7 @@ class Player {
     this.moveMag = 0;
     this.iframes = 0;
     this.dead = false; this.deathT = 0;
-    this.walkT = 0;
+    this.walkPhase = 0;
     this.healAcc = 0;
     this.hitT = 0;
     /* character + shop bases, set by GameEngine.startGame */
@@ -1950,12 +1977,17 @@ class Player {
       this.x += this.dashDirX * 640 * dt;
       this.y += this.dashDirY * 640 * dt;
       this.moving = true;
-      this.walkT += dt * 16;
+      this.walkPhase = Sprites.advanceWalk(this.walkPhase, 640 * dt, 66, 640);
     } else if (this.moving) {
-      this.x += v.x * this.speed * v.mag * dt;
-      this.y += v.y * this.speed * v.mag * dt;
+      const stepDist = this.speed * v.mag * dt;
+      this.x += v.x * stepDist;
+      this.y += v.y * stepDist;
       this.moveAngle = Math.atan2(v.y, v.x);
-      this.walkT += dt * 10;
+      this.walkPhase = Sprites.advanceWalk(this.walkPhase, stepDist, 66,
+        this.speed * v.mag);
+    } else {
+      /* settle on a neutral frame so the next run starts from both feet down */
+      this.walkPhase = Math.round(this.walkPhase / 2) * 2;
     }
     /* Face nearest enemy if one is close, else last move direction. */
     const near = this.game.nearestEnemy(this.x, this.y, 460);
@@ -1981,10 +2013,13 @@ class Player {
       ctx.translate(-sx, -feetY);
     }
     const blink = this.iframes > 0 && Math.floor(time * 16) % 2 === 0;
-    const squash = this.hitT > 0 ? 0.14 * (this.hitT / 0.25) : 0;
+    const running = this.moving && !this.dead;
+    /* idle: both feet down with a gentle breathing squash around the feet */
+    const squash = (this.hitT > 0 ? 0.14 * (this.hitT / 0.25) : 0) +
+      (running || this.dead ? 0 : Math.sin(time * 2.4) * 0.014);
     Sprites.char(ctx, this.game.character.sprite, sx, feetY, H, this.faceAngle,
-      this.moving ? this.walkT * 0.55 : time * 0.9,
-      { fps: this.moving ? 11 : 3, alpha: blink ? 0.45 : 1, squash });
+      time, { frame: running ? Sprites.walkFrame(this.walkPhase) : 0,
+        alpha: blink ? 0.45 : 1, squash });
     /* shotgun aimed at the facing angle */
     if (!this.dead) {
       const gx = sx + Math.cos(this.faceAngle) * 13 * scale;
@@ -2356,6 +2391,7 @@ class EnemyManager {
       type: 'zombie', x: 0, y: 0, vx: 0, vy: 0, kx: 0, ky: 0,
       hp: 1, maxHp: 1, speed: 0, dmg: 0, contact: 0, xp: 1, r: 14,
       color: '#888', flash: 0, t: 0, phase: 0, shootT: 0, bibleCd: 0,
+      walkPhase: 0, moveSpeed: 0,
       elite: false, isBoss: false, bossIndex: -1, armor: 0, mass: 1, squash: 0,
       bossPhase: 1, aT: 0, bT: 0, cT: 0, state: '', stateT: 0, variant: 0,
       dirX: 0, dirY: 0, rayAngle: 0, rayStart: 0, chargesLeft: 0
@@ -2388,6 +2424,7 @@ class EnemyManager {
     e.r = def.r * (e.elite ? 1.4 : 1);
     e.color = def.color;
     e.flash = 0; e.squash = 0; e.t = rand(0, 10); e.phase = rand(0, TAU);
+    e.walkPhase = rand(0, 4); e.moveSpeed = 0;
     e.variant = randInt(0, 4);
     e.shootT = rand(0.8, 1.6); e.bibleCd = 0;
     e.mass = type === 'tank' ? 4 : 1;
@@ -2471,6 +2508,10 @@ class EnemyManager {
           break;
         }
       }
+      const moveDist = Math.hypot(mx, my) * dt;
+      e.moveSpeed = dt > 0 ? moveDist / dt : 0;
+      e.walkPhase = Sprites.advanceWalk(e.walkPhase, moveDist,
+        this.spriteHeight(e), e.moveSpeed);
       e.x += mx * dt; e.y += my * dt;
       /* contact damage */
       if (!p.dead && e.contact > 0 && d < e.r + p.r - 2) {
@@ -2587,10 +2628,17 @@ class EnemyManager {
       scaleH = H * danger;
     }
     const squash = e.squash > 0 ? 0.13 * (e.squash / 0.16) : 0;
-    const fps = e.type === 'plant' ? 4 : e.type === 'ghoul' ? 13 : e.isBoss ? 6.5 : 8.5;
-    Sprites.char(ctx, this.spriteFor(e), e.x, feetY, scaleH, angle, e.t,
-      { fps, phase: e.phase, flash: e.flash > 0, squash,
-        alpha: e.type === 'ghost' ? 0.92 : 1 });
+    /* legs step with the distance travelled; a stopped enemy (ghoul pause,
+       boss wind-up) settles with both feet down. The plant never moves, so
+       its sway stays on a timer. */
+    const charOpts = { flash: e.flash > 0, squash,
+      alpha: e.type === 'ghost' ? 0.92 : 1 };
+    if (e.type === 'plant') {
+      charOpts.fps = 4; charOpts.phase = e.phase;
+    } else {
+      charOpts.frame = e.moveSpeed > 4 ? Sprites.walkFrame(e.walkPhase) : 0;
+    }
+    Sprites.char(ctx, this.spriteFor(e), e.x, feetY, scaleH, angle, e.t, charOpts);
     if (e.elite) {
       Sprites.prop(ctx, 'icon_crown', e.x, feetY - scaleH - 4 + Math.sin(time * 4 + e.phase) * 2, 26);
     }
@@ -2694,6 +2742,7 @@ class BossManager {
     e.contact = def.contact; e.dmg = def.contact;
     e.xp = 25; e.r = def.r; e.color = def.color; e.armor = def.armor;
     e.flash = 0; e.squash = 0; e.t = 0; e.phase = 0; e.bibleCd = 0; e.elite = false;
+    e.walkPhase = 0; e.moveSpeed = 0;
     e.mass = 100; e.bossPhase = 1; e.state = ''; e.stateT = 0;
     e.aT = 1.6; e.bT = 2.4; e.cT = 5;
     this.active = e;
@@ -2746,6 +2795,7 @@ class BossManager {
     if (e.bossIndex === 3 && phase === 3) speed *= 1.4;
     const cdScale = e.bossIndex === 3 ? (phase === 3 ? 0.5 : phase === 2 ? 0.8 : 1) : 1;
     let move = true;
+    e.moveSpeed = 0;
 
     if (e.bossIndex === 0) {
       /* ROTTING GIANT: slam + rock throw */
@@ -2813,6 +2863,9 @@ class BossManager {
         move = false;
         e.x += e.dirX * 620 * dt;
         e.y += e.dirY * 620 * dt;
+        e.moveSpeed = 620;
+        e.walkPhase = Sprites.advanceWalk(e.walkPhase, 620 * dt,
+          g.enemies.spriteHeight(e), 620);
         e.stateT -= dt;
         g.particles.spawn(e.x + rand(-20, 20), e.y + e.r * 0.7, rand(-30, 30), rand(-60, -10), 0.45, 5, '#78716c', 200);
         if (!p.dead && d < e.r + p.r) g.damagePlayer(50, e.x, e.y);
@@ -2907,6 +2960,9 @@ class BossManager {
     if (move && !p.dead) {
       e.x += ux * speed * dt;
       e.y += uy * speed * dt;
+      e.moveSpeed = speed;
+      e.walkPhase = Sprites.advanceWalk(e.walkPhase, speed * dt,
+        g.enemies.spriteHeight(e), speed);
     }
     if (!p.dead && e.contact > 0 && d < e.r + p.r - 2 && e.state !== 'charging') {
       g.damagePlayer(e.contact, e.x, e.y);
@@ -4015,7 +4071,7 @@ class UIRenderer {
     ctx.beginPath(); ctx.ellipse(cx, stageY + 40, 44, 10, 0, 0, TAU); ctx.fill();
     const hero = g.player;
     const savedFace = hero.faceAngle, savedMoving = hero.moving;
-    hero.faceAngle = 0.35; hero.moving = true;
+    hero.faceAngle = 0.35; hero.moving = false;
     hero.draw(ctx, t, { scale: 2.35, noHp: true, noDrone: true, sx: cx, sy: stageY - 6 });
     hero.faceAngle = savedFace; hero.moving = savedMoving;
     /* hero name + skill pill */
