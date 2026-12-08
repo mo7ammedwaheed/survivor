@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "texts": {"title": "", "subtitle": "", "announcement": ""},
+  "difficulty": {"enemyHealth": 1, "enemySpeed": 1, "enemyDamage": 1, "spawnRate": 1, "playerDamage": 1, "playerHealth": 1},
+  "economy": {"goldMultiplier": 1, "xpMultiplier": 1, "startingGold": 0, "upgradePriceMultiplier": 1},
+  "characters": {
+    "asta": {"price": 0, "hidden": false},
+    "luna": {"price": 800, "hidden": false},
+    "barq": {"price": 1200, "hidden": false},
+    "sakhr": {"price": 1500, "hidden": false},
+    "nada": {"price": 1000, "hidden": false},
+    "shabah": {"price": 2500, "hidden": false}
+  },
+  "levels": {"unlockAll": false, "hiddenChapters": []},
+  "events": {"doubleGold": false, "doubleXp": false}
+}
